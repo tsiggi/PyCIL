@@ -8,7 +8,7 @@ from utils.toolkit import count_parameters
 import os
 import numpy as np
 
-HARD_DRIVE_PATH = '/media/data/ctsiggiropoulos/' 
+HARD_DRIVE_PATH = '/media/external/ctsiggiropoulos/' 
 
 def train(args):
     seed_list = copy.deepcopy(args["seed"])
@@ -41,8 +41,8 @@ def _train(args):
 
     if not os.path.exists(logs_name):
         os.makedirs(logs_name)
-    if not os.path.exists(HARD_DRIVE_PATH + logs_name):
-        os.makedirs(HARD_DRIVE_PATH + logs_name)
+    if not os.path.exists(HARD_DRIVE_PATH + 'checkpoints' + logs_name[4:]):
+        os.makedirs(HARD_DRIVE_PATH + 'checkpoints' + logs_name[4:])
 
     logfilename = logs_name + 'logfile.log'
     
@@ -76,6 +76,34 @@ def _train(args):
     cnn_matrix, nme_matrix = [], []
 
     for task in range(data_manager.nb_tasks):
+        # if args.get("load_from_task", None) is not None : 
+        #     model._total_classes = task*args['increment'] + args['init_cls']
+
+        #     if task < args.get("load_from_task", -1):
+        #         print(f">>> Skipping task {task} / {data_manager.nb_tasks - 1}")
+        #         model._network.update_fc(model._total_classes)
+
+        #     elif task == args.get("load_from_task", -1):
+        #         print(f">>> Load model from task {task}")
+        #         model._network.update_fc(model._total_classes)
+        #         path = '/media/external/ctsiggiropoulos/checkpoints' + logs_name[4:] + 'model_on_task_{}.pkl'.format(task)
+        #         print(path)
+        #         if os.path.exists(path): 
+        #             checkpoint = torch.load(path)
+        #             model._network.load_state_dict(checkpoint['model_state_dict'])
+        #         else:
+        #             print(f'[WARNING] >>> Stored model for task {task} not found in {path}.')
+        #             break
+
+        #         model._network.to(model._device)
+        #         model._construct_exemplar_unified(data_manager, args.get("memory_size") // model._total_classes)
+        #         model.after_task()
+        #         args["load_from_task"] = None
+        #     else : 
+        #         args["load_from_task"] = None
+            
+        #     continue
+
         logging.info("All params: {}".format(count_parameters(model._network)))
         logging.info(
             "Trainable params: {}".format(count_parameters(model._network, True))
@@ -84,7 +112,7 @@ def _train(args):
         cnn_accy, nme_accy = model.eval_task()
         model.after_task()
 
-        model.save_checkpoint(HARD_DRIVE_PATH + logs_name + "model_on_task")
+        model.save_checkpoint(HARD_DRIVE_PATH + 'checkpoints' + logs_name[4:] + "model_on_task")
 
         if nme_accy is not None:
             logging.info("CNN: {}".format(cnn_accy["grouped"]))
@@ -149,6 +177,9 @@ def _train(args):
                 print('Average Accuracy (CNN Head #2):', sum(cnn_curve2["top1"])/len(cnn_curve2["top1"]))
                 logging.info("Average Accuracy (CNN Head #1): {}".format(sum(cnn_curve["top1"])/len(cnn_curve["top1"])))
                 logging.info("Average Accuracy (CNN Head #2): {}".format(sum(cnn_curve2["top1"])/len(cnn_curve2["top1"])))
+
+    #     break 
+    # return    
 
     if len(cnn_matrix)>0:
         np_acctable = np.zeros([task + 1, task + 1])
