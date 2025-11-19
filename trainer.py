@@ -9,6 +9,7 @@ import os
 import numpy as np
 
 HARD_DRIVE_PATH = '/media/external/ctsiggiropoulos/' 
+T = ''
 
 def train(args):
     seed_list = copy.deepcopy(args["seed"])
@@ -17,26 +18,32 @@ def train(args):
     device = copy.deepcopy(args["device"])
     kd_gamma = args.get("kd_gamma", None)
     kd_gamma_list =  copy.deepcopy(kd_gamma) if kd_gamma is not None else [None]
+    mcls_gamma = args.get("mcls_gamma", None)
+    mcls_gamma_list =  copy.deepcopy(mcls_gamma) if mcls_gamma is not None else [None]
     
 
     for kd_gamma in kd_gamma_list:
         args["kd_gamma"] = kd_gamma
 
-        for gamma in gamma_list:
-            args["gamma"] = gamma
+        for mcls_gamma in mcls_gamma_list:
+            args["mcls_gamma"] = mcls_gamma
 
-            for seed in seed_list:
-                args["seed"] = seed
-                args["device"] = device
-                _train(args)
+            for gamma in gamma_list:
+                args["gamma"] = gamma
+
+                for seed in seed_list:
+                    args["seed"] = seed
+                    args["device"] = device
+                    _train(args)
 
 
 def _train(args):
 
     init_cls = 0 if args ["init_cls"] == args["increment"] else args["init_cls"]
 
-    logs_name  = "logs/{}/{}_init={}_incr={}".format(args["model_name"],args["dataset"], init_cls, args['increment'])
-    logs_name += '/gamma=%s_kd_gamma=%s_seed=%d/' % (str(args['gamma']).replace('.', "_"), str(args['kd_gamma']).replace('.', "_"), args['seed'])
+    logs_name  = "logs/{}/{}_init={}_incr={}".format(args["model_name"] + T ,args["dataset"], init_cls, args['increment'])
+    # logs_name += '/gamma=%s_mcls_gamma=%s_seed=%d/' % (str(args['gamma']).replace('.', "_"), str(args['mcls_gamma']).replace('.', "_"), args['seed'])
+    logs_name += '/gamma=%s_seed=%d/' % (str(args['gamma']).replace('.', "_"), args['seed'])
 
 
     if not os.path.exists(logs_name):
@@ -76,33 +83,33 @@ def _train(args):
     cnn_matrix, nme_matrix = [], []
 
     for task in range(data_manager.nb_tasks):
-        # if args.get("load_from_task", None) is not None : 
-        #     model._total_classes = task*args['increment'] + args['init_cls']
+        if args.get("load_from_task", None) is not None : 
+            model._total_classes = task*args['increment'] + args['init_cls']
 
-        #     if task < args.get("load_from_task", -1):
-        #         print(f">>> Skipping task {task} / {data_manager.nb_tasks - 1}")
-        #         model._network.update_fc(model._total_classes)
+            if task < args.get("load_from_task", -1):
+                print(f">>> Skipping task {task} / {data_manager.nb_tasks - 1}")
+                model._network.update_fc(model._total_classes)
 
-        #     elif task == args.get("load_from_task", -1):
-        #         print(f">>> Load model from task {task}")
-        #         model._network.update_fc(model._total_classes)
-        #         path = '/media/external/ctsiggiropoulos/checkpoints' + logs_name[4:] + 'model_on_task_{}.pkl'.format(task)
-        #         print(path)
-        #         if os.path.exists(path): 
-        #             checkpoint = torch.load(path)
-        #             model._network.load_state_dict(checkpoint['model_state_dict'])
-        #         else:
-        #             print(f'[WARNING] >>> Stored model for task {task} not found in {path}.')
-        #             break
+            elif task == args.get("load_from_task", -1):
+                print(f">>> Load model from task {task}")
+                model._network.update_fc(model._total_classes)
+                path = '/media/external/ctsiggiropoulos/checkpoints' + logs_name[4:] + 'model_on_task_{}.pkl'.format(task)
+                print(path)
+                if os.path.exists(path): 
+                    checkpoint = torch.load(path)
+                    model._network.load_state_dict(checkpoint['model_state_dict'])
+                else:
+                    print(f'[WARNING] >>> Stored model for task {task} not found in {path}.')
+                    break
 
-        #         model._network.to(model._device)
-        #         model._construct_exemplar_unified(data_manager, args.get("memory_size") // model._total_classes)
-        #         model.after_task()
-        #         args["load_from_task"] = None
-        #     else : 
-        #         args["load_from_task"] = None
+                model._network.to(model._device)
+                model._construct_exemplar_unified(data_manager, args.get("memory_size") // model._total_classes)
+                model.after_task()
+                args["load_from_task"] = None
+            else : 
+                args["load_from_task"] = None
             
-        #     continue
+            continue
 
         logging.info("All params: {}".format(count_parameters(model._network)))
         logging.info(
