@@ -11,6 +11,10 @@ from models.base import BaseLearner
 from utils.inc_net import DERNet, IncrementalNet
 from utils.toolkit import count_parameters, target2onehot, tensor2numpy
 
+# Param for One Cold Cross Entropy
+from utils.occe import OCCELoss
+occe = OCCELoss()
+
 EPSILON = 1e-8
 
 init_epoch = 200
@@ -26,7 +30,7 @@ milestones = [80, 120, 150]
 lrate_decay = 0.1
 batch_size = 128
 weight_decay = 2e-4
-num_workers = 8
+num_workers = 15
 T = 2
 
 
@@ -34,6 +38,7 @@ class DER(BaseLearner):
     def __init__(self, args):
         super().__init__(args)
         self._network = DERNet(args, False)
+        self.gamma = args['gamma']
 
     def after_task(self):
         self._known_classes = self._total_classes
@@ -134,7 +139,7 @@ class DER(BaseLearner):
                 inputs, targets = inputs.to(self._device), targets.to(self._device)
                 logits = self._network(inputs)["logits"]
 
-                loss = F.cross_entropy(logits, targets)
+                loss = F.cross_entropy(logits, targets)  + self.gamma * occe(logits, targets)
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
@@ -181,7 +186,7 @@ class DER(BaseLearner):
                 inputs, targets = inputs.to(self._device), targets.to(self._device)
                 outputs = self._network(inputs)
                 logits, aux_logits = outputs["logits"], outputs["aux_logits"]
-                loss_clf = F.cross_entropy(logits, targets)
+                loss_clf = F.cross_entropy(logits, targets) + self.gamma * occe(logits, targets)
                 aux_targets = targets.clone()
                 aux_targets = torch.where(
                     aux_targets - self._known_classes + 1 > 0,

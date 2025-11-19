@@ -12,6 +12,10 @@ from models.base import BaseLearner
 from utils.inc_net import TagFexNet
 from utils.toolkit import count_parameters, tensor2numpy
 
+# Param for One Cold Cross Entropy
+from utils.occe import OCCELoss
+occe = OCCELoss()
+
 EPSILON = 1e-8
 
 init_epoch = 200
@@ -27,7 +31,7 @@ milestones = [80, 120, 150]
 lrate_decay = 0.1
 batch_size = 128
 weight_decay = 2e-4
-num_workers = 8
+num_workers = 15
 T = 2
 
 
@@ -35,6 +39,8 @@ class TagFex(BaseLearner):
     def __init__(self, args):
         super().__init__(args)
         self._network = TagFexNet(args, False)
+        self.gamma = args['gamma']
+        self.mcls_gamma = 0 if args['mcls_gamma'] is None else args['mcls_gamma'] 
 
     def after_task(self):
         self._known_classes = self._total_classes
@@ -160,7 +166,8 @@ class TagFex(BaseLearner):
                 logits = out["logits"]
                 embedding = out["embedding"]
 
-                ce_loss = F.cross_entropy(logits, targets)
+                ce_loss = F.cross_entropy(logits, targets) + self.gamma * occe(logits, targets)
+                # ce_loss = F.cross_entropy(logits, targets) 
                 infonce_loss = infoNCE_loss(embedding, self.args['infonce_temp'])
                 loss = ce_loss + infonce_loss * self.args['contrast_factor']
                 optimizer.zero_grad()
@@ -216,7 +223,7 @@ class TagFex(BaseLearner):
                 embedding = outputs['embedding']
 
                 infonce_loss = infoNCE_loss(embedding, self.args['infonce_temp'])
-                loss_clf = F.cross_entropy(logits, targets)
+                loss_clf = F.cross_entropy(logits, targets) + self.gamma * occe(logits, targets)
                 aux_targets = targets.clone()
                 aux_targets = torch.where(
                     aux_targets - self._known_classes + 1 > 0,
@@ -236,6 +243,8 @@ class TagFex(BaseLearner):
                     transfer_loss = F.kl_div((logits[cur_task_mask][:, self._known_classes:] / T).log_softmax(dim=1), (trans_logits.detach()[cur_task_mask] / T).softmax(dim=1), reduction='batchmean')
                 else:
                     transfer_loss = torch.tensor(0., device=self._device)
+                
+                # trans_cls_loss += self.mcls_gamma * occe(trans_logits[cur_task_mask], targets[cur_task_mask] - self._known_classes) + self.mcls_gamma * occe(trans_logits[cur_task_mask], targets[cur_task_mask] - self._known_classes)
 
                 auto_kd_factor = self._known_classes / self._total_classes
                 loss = loss_clf + \

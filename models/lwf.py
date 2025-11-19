@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from utils.inc_net import IncrementalNet
 from models.base import BaseLearner
-from utils.toolkit import target2onehot, tensor2numpy
+from utils.toolkit import count_parameters, target2onehot, tensor2numpy
 
 # Param for One Cold Cross Entropy
 from utils.occe import OCCELoss
@@ -22,9 +22,9 @@ init_lr_decay = 0.1
 init_weight_decay = 0.0005
 
 
-epochs = 150
+epochs = 250
 lrate = 0.1
-milestones = [60, 100, 130]
+milestones = [60, 120, 180, 220]
 lrate_decay = 0.1
 batch_size = 128
 weight_decay = 2e-4
@@ -56,6 +56,13 @@ class LwF(BaseLearner):
         logging.info(
             "Learning on {}-{}".format(self._known_classes, self._total_classes)
         )
+        # logging.info("All params: {}".format(count_parameters(self._network)))
+        # logging.info(
+        #     "Trainable params: {}".format(count_parameters(self._network, True))
+        # )
+        # for n, p in self._network.named_parameters():
+        #     print(n)
+        # exit()
 
         train_dataset = data_manager.get_dataset(
             np.arange(self._known_classes, self._total_classes),

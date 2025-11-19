@@ -14,6 +14,12 @@ from utils.toolkit import count_parameters, target2onehot, tensor2numpy
 
 EPSILON = 1e-8
 
+# Param for One Cold Cross Entropy
+from utils.occe import OCCELoss
+occe = OCCELoss()
+
+milestones = [60, 120, 160]
+lrate_decay = 0.1
 
 class FOSTER(BaseLearner):
     def __init__(self, args):
@@ -23,6 +29,7 @@ class FOSTER(BaseLearner):
         self._snet = None
         self.beta1 = args["beta1"]
         self.beta2 = args["beta2"]
+        self.gamma = args["gamma"]
         self.per_cls_weights = None
         self.is_teacher_wa = args["is_teacher_wa"]
         self.is_student_wa = args["is_student_wa"]
@@ -109,6 +116,9 @@ class FOSTER(BaseLearner):
             scheduler = optim.lr_scheduler.CosineAnnealingLR(
                 optimizer=optimizer, T_max=self.args["init_epochs"]
             )
+            # scheduler = optim.lr_scheduler.MultiStepLR(
+            #     optimizer=optimizer, milestones=milestones, gamma=lrate_decay 
+            # )
             self._init_train(train_loader, test_loader, optimizer, scheduler)
         else:
 
@@ -177,7 +187,7 @@ class FOSTER(BaseLearner):
                     self._device, non_blocking=True
                 ), targets.to(self._device, non_blocking=True)
                 logits = self._network(inputs)["logits"]
-                loss = F.cross_entropy(logits, targets)
+                loss = F.cross_entropy(logits, targets) + self.gamma * occe(logits, targets)
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
@@ -229,11 +239,13 @@ class FOSTER(BaseLearner):
                     outputs["fe_logits"],
                     outputs["old_logits"].detach(),
                 )
-                loss_clf = F.cross_entropy(logits / self.per_cls_weights, targets)
-                loss_fe = F.cross_entropy(fe_logits, targets)
+                loss_clf = F.cross_entropy(logits / self.per_cls_weights, targets)  + self.gamma * occe(logits / self.per_cls_weights, targets) 
+                # ON THE HOLE NET WITH WEIGHTS 
+                # loss_fe = F.cross_entropy(fe_logits, targets) # ON THE NEW ConvNet
+                loss_fe = F.cross_entropy(fe_logits, targets) 
                 loss_kd = self.lambda_okd * _KD_loss(
                     logits[:, : self._known_classes], old_logits, self.args["T"]
-                )
+                ) # LOSS FOR KNOWLEDGE DISTILATION
                 loss = loss_clf + loss_fe + loss_kd
                 optimizer.zero_grad()
                 loss.backward()
