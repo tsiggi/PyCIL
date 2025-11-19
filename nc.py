@@ -1,6 +1,7 @@
 from utils.data_manager import DataManager
 from utils.nc_utils import AverageMeter, compute_accuracy, print_and_save
 from utils import factory
+from utils.inc_net import FOSTERNet
 import scipy.linalg as scilin
 import numpy as np
 import argparse
@@ -10,15 +11,15 @@ import json
 import copy
 import os 
 
-HARD_DRIVE_PATH = '/media/data/ctsiggiropoulos/' 
+HARD_DRIVE_PATH = '/media/external/ctsiggiropoulos/' 
 INFO_FILE_NAME = 'model_on_task_9.pkl'
 
 TOTAL_CLASSES = 100
 CIFAR100_TRAIN_SAMPLES = 100 * (500,)
 CIFAR100_TEST_SAMPLES = 100 * (100,)
 
-batch_size = 128
-num_workers = 8
+# batch_size = 128
+# num_workers = 8
 STORE_DATA_ONLY_FOR_THE_NEW_TASK = False
 prefix = 'new_' if STORE_DATA_ONLY_FOR_THE_NEW_TASK else ''
 
@@ -37,17 +38,20 @@ class FCFeatures:
 
 def main(args, main_path): 
     path = HARD_DRIVE_PATH + main_path + '/gamma=%s_kd_gamma=%s_seed=%d/' % (str(args['gamma']).replace('.', "_"), str(args['kd_gamma']).replace('.', "_"), args['seed'])
+    if args['mcls_gamma'] is not None :
+        flag_mcls = True
+        path = HARD_DRIVE_PATH + main_path + '/gamma=%s_mcls_gamma=%s_seed=%d/' % (str(args['gamma']).replace('.', "_"), str(args['mcls_gamma']).replace('.', "_"), args['seed'])
     # check if necessary files exist 
     for i, _ in enumerate(range(args['init_cls'], TOTAL_CLASSES, args['increment'])):
         if not os.path.exists(path + 'model_on_task_{}.pkl'.format(i)): 
             print("[WARNING] - Necessary Files Missing >>> The following file doesn't exist : '" + path + 'model_on_task_{}.pkl'.format(i) + "'")
             return
-    # if os.path.exists(path + prefix + 'info.pkl') : 
-    #     print(">>> [WARNING] FILE ALREADY EXISTS FOR MODEL %s, g=%.2f, kd=%.2f, s=%d" % (args['model_name'], args['gamma'], args['kd_gamma'], args['seed'])) 
-    #     print("     Going to next model ...", end='\n\n') 
-    #     return
+    if os.path.exists(path + prefix + 'info.pkl') : 
+        print(">>> [WARNING] FILE ALREADY EXISTS FOR MODEL %s, g=%.2f, mcls=%s, kd=%s, s=%d" % (args['model_name'], args['gamma'], str(args['mcls_gamma']), str(args['kd_gamma']), args['seed'])) 
+        print("     Going to next model ...", end='\n\n') 
+        return
     
-    print(">>> [INFO] Working on model %s, g=%.2f, kd=%.2f, s=%d" % (args['model_name'], args['gamma'], args['kd_gamma'], args['seed']))
+    print(">>> [INFO] Working on model %s, g=%.2f, mcls=%s, kd=%s, s=%d" % (args['model_name'], args['gamma'], str(args['mcls_gamma']), str(args['kd_gamma']), args['seed']))
 
     fc_features = FCFeatures()
     info_dict = {
@@ -80,12 +84,17 @@ def main(args, main_path):
         args["increment"],
         args["aug"] if "aug" in args else 1
     )
+    if args["dataset"] in ['imagenet100','imagenet1000']:
+        global IMAGENET100_TRAIN_SAMPLES, IMAGENET100_TEST_SAMPLES
+        IMAGENET100_TRAIN_SAMPLES = data_manager._train_counts
+        IMAGENET100_TEST_SAMPLES = data_manager._test_counts
 
     model = factory.get_model(args["model_name"], args)
     fc_features = FCFeatures()
     _previous_classes = 0
 
     for task in range(data_manager.nb_tasks):
+       
         # Get datasets for computing neural collapse
         _total_classes = task*args['increment'] + args['init_cls']
 
@@ -96,11 +105,18 @@ def main(args, main_path):
         else : 
             train_dataset = data_manager.get_dataset(np.arange(0, _total_classes), source="train", mode="test")
             test_dataset = data_manager.get_dataset(np.arange(0, _total_classes), source="test", mode="test")
-        trainloader = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
-        testloader = torch.utils.data.DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers) 
+        trainloader = torch.utils.data.DataLoader(train_dataset, batch_size=batch_size, shuffle=False, num_workers=args["num_workers"])
+        testloader = torch.utils.data.DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=args["num_workers"]) 
 
         # get saved model from the file 
         checkpoint = torch.load(path + 'model_on_task_{}.pkl'.format(task))
+
+        # for the foster model
+        # if hasattr(model._network, "convnets") and len(model._network.convnets)>1: 
+        #     # Act as in feature extraction Create new net
+        #     model._network = FOSTERNet(args, False)
+        #     model._network.update_fc(_total_classes - args['init_cls'])
+
         # update fc head 
         model._network.update_fc(_total_classes)
         # update model with the one from the file
@@ -111,9 +127,9 @@ def main(args, main_path):
 
         # RUN 
         for n, p in model._network.named_parameters():
-            if 'fc.weight' in n:
+            if 'fc.weight' == n:
                 W = p
-            if 'fc.bias' in n:
+            if 'fc.bias' == n:
                 b = p
 
         _previous_classes = 0 if not STORE_DATA_ONLY_FOR_THE_NEW_TASK else _previous_classes
@@ -134,7 +150,7 @@ def main(args, main_path):
             sigma_w_test = compute_Sigma_W(_device, model._network, fc_features, mu_c_dict_test, testloader, _previous_classes, _total_classes, isTrain=False)
             sigma_b_test = compute_Sigma_B(mu_c_dict_test, mu_G_test, _previous_classes)
 
-            collapse_metric_test = np.trace(Sigma_W @ scilin.pinv(Sigma_B)) / len(mu_c_dict_train)
+            collapse_metric_test = np.trace(sigma_w_test @ scilin.pinv(sigma_b_test)) / len(mu_c_dict_test)
             # ETF DOESN'T CHANGE 
             WH_relation_metric_test, H_test = compute_W_H_relation(W, mu_c_dict_test, mu_G_test, _previous_classes)
             Wh_b_relation_metric_test = compute_Wh_b_relation(W, mu_G_test)
@@ -221,6 +237,16 @@ def compute_info(device, model, fc_features, dataloader, previous_n_classes, n_c
             for i in range(previous_n_classes, n_classes):
                 mu_c_dict[i] /= CIFAR100_TEST_SAMPLES[i]
 
+    elif dataset == 'imagenet100' or dataset == 'imagenet1000':
+        if isTrain:
+            mu_G /= sum(IMAGENET100_TRAIN_SAMPLES[previous_n_classes:n_classes])
+            for i in range(previous_n_classes, n_classes):
+                mu_c_dict[i] /= IMAGENET100_TRAIN_SAMPLES[i]
+        else:
+            mu_G /= sum(IMAGENET100_TEST_SAMPLES[previous_n_classes:n_classes])
+            for i in range(previous_n_classes, n_classes):
+                mu_c_dict[i] /= IMAGENET100_TEST_SAMPLES[i]
+
     return mu_G, mu_c_dict, top1.avg, top5.avg
 
 def compute_Sigma_W(device, model, fc_features, mu_c_dict, dataloader, previous_n_classes, n_classes, isTrain=True, dataset='cifar100'):
@@ -245,6 +271,11 @@ def compute_Sigma_W(device, model, fc_features, mu_c_dict, dataloader, previous_
             Sigma_W /= sum(CIFAR100_TRAIN_SAMPLES[previous_n_classes:n_classes])
         else:
             Sigma_W /= sum(CIFAR100_TEST_SAMPLES[previous_n_classes:n_classes])
+    elif dataset == 'imagenet100' or dataset == 'imagenet1000':
+        if isTrain:
+            Sigma_W /= sum(IMAGENET100_TRAIN_SAMPLES[previous_n_classes:n_classes])
+        else:
+            Sigma_W /= sum(IMAGENET100_TEST_SAMPLES[previous_n_classes:n_classes])
 
     return Sigma_W.cpu().numpy()
 
@@ -294,32 +325,53 @@ if __name__ == '__main__':
     args.update(param)  # Add parameters from json
 
     init_cls = 0 if args['init_cls'] == args['increment'] else args['init_cls']
-    PATH_TO_INFO = os.path.join(HARD_DRIVE_PATH, f'logs/{args["model_name"]}/{args["dataset"]}_init={init_cls}_incr={args["increment"]}/') 
+    PATH_TO_INFO = os.path.join(HARD_DRIVE_PATH, f'checkpoints/{args["model_name"]}/{args["dataset"]}_init={init_cls}_incr={args["increment"]}/') 
 
     gamma_list = copy.deepcopy(args["gamma"])
     kd_gamma = args.get("kd_gamma", None)
     kd_gamma_list =  copy.deepcopy(kd_gamma) if kd_gamma is not None else [None]
     seed_list = copy.deepcopy(args["seed"])
-    device = copy.deepcopy(args["device"])
+    mcls_gamma = args.get("mcls_gamma", None)
+    mcls_gamma_list =  copy.deepcopy(mcls_gamma) if mcls_gamma is not None else [None]
+    # device = copy.deepcopy(args["device"])
+
+    batch_size = args['batch_size'] 
+    num_workers = args['num_workers']
  
     params = []
     for g in gamma_list:
-        for kg in kd_gamma_list:
-            p = os.path.join(PATH_TO_INFO,f"gamma={str(g).replace('.','_')}_kd_gamma={str(kg).replace('.','_')}_seed=")
-            seeds = []
-            for s in seed_list:
-                _p = p + f'{s}/{INFO_FILE_NAME}'
+        for mcls in mcls_gamma_list:
+            if mcls is not None : 
+                args["mcls_gamma"] = mcls
+                p = os.path.join(PATH_TO_INFO,f"gamma={str(g).replace('.','_')}_mcls_gamma={str(mcls).replace('.','_')}_seed=")
+                seeds = []
+                for s in seed_list:
+                    _p = p + f'{s}/{INFO_FILE_NAME}'
 
-                if os.path.exists(_p) :
-                    seeds.append(s)
-            if len(seeds) > 0 : 
-                params.append({'g':g, 'kg':kg, 'seeds':seeds})
+                    if os.path.exists(_p) :
+                        seeds.append(s)
+                if len(seeds) > 0 : 
+                    params.append({'g':g, 'mcls': mcls, 'kg':None, 'seeds':seeds})
+ 
+            else :
+                for kg in kd_gamma_list:
+                    p = os.path.join(PATH_TO_INFO,f"gamma={str(g).replace('.','_')}_kd_gamma={str(kg).replace('.','_')}_seed=")
+                    seeds = []
+                    for s in seed_list:
+                        _p = p + f'{s}/{INFO_FILE_NAME}'
+
+                        if os.path.exists(_p) :
+                            seeds.append(s)
+                    if len(seeds) > 0 : 
+                        params.append({'g':g, 'kg':kg, 'seeds':seeds, 'mcls':None})
+    print(params)
     
     for param in params : 
         args["gamma"] = param['g']
         args["kd_gamma"] = param['kg']
+        args["mcls_gamma"] = param['mcls']
         for seed in param['seeds']:
             args["seed"] = seed
-            args["device"] = device
+            # args["device"] = device
             # RUN MAIN 
-            main(args, main_path="logs/{}/{}_init={}_incr={}".format(args["model_name"],args["dataset"], init_cls, args['increment']))
+            main(args, main_path="checkpoints/{}/{}_init={}_incr={}".format(args["model_name"],args["dataset"], init_cls, args['increment']))

@@ -5,24 +5,27 @@ import argparse
 import numpy as np
 import matplotlib.pyplot as plt
 
-HARD_DRIVE_PATH = '/media/data/ctsiggiropoulos' 
+HARD_DRIVE_PATH = '/media/external/ctsiggiropoulos' 
 check_average_accuracies = True
 ONLY_FOR_NEW_TASKS = False
 prefix = 'new_' if ONLY_FOR_NEW_TASKS else ''
 title_sufix = ' [on the new classes of that task]'
 INFO_FILE_NAME = prefix+'info.pkl'
 
-models = ['lwf']
+models = ['lwf', 'foster' , 'der', 'tagfex']
 # gamma = [0, 0.05, 0.1, 0.2, 0.5]
 # kd_gamma = [0, 0.05, 0.1, 0.2, 0.5]
-gamma = [0, 0.05, 0.1, 0.2, 0.5]
-kd_gamma = [0, 0.05, 0.1, 0.2, 0.5]
+gamma = [0, 0.05, 0.1, 0.2, 0.5, 1, 2]
+kd_gamma = [None, 0, 0.05, 0.1, 0.2, 0.5]
+mcls_gamma = [None, 0.01, 0.05, 0.1, 0.5, 1]
+mcls_flag = False
+prefix += 'mcls_' if mcls_flag else ''
 seed = [0, 1, 2]
 colors = ['#1f77b4' , "#ff7f0e" , "#2ca02c" ,'#d62728' , "#9467bd" , "#8c564b"]
 # colors = ["r", "g", "b", "c", "m", "y"]   # # red, green, blue, cyan, magenta, yellow
 markers = ["o", "s", "v", "^", "D", "x"]  # circle, square, down-triangle, up-triangle, diamond, "x" 
 
-datasets = ['mnist', 'cifar10', 'cifar100']
+datasets = ['mnist', 'cifar10', 'cifar100', 'cifar100_aa', 'imagenet100']
 
 # ------------------------ plot for figure 3 mnist ---------------------------------------------------------------------
 # id = 0
@@ -89,23 +92,36 @@ datasets = ['mnist', 'cifar10', 'cifar100']
 #     info_ETFfc_true_fixdim_true = pickle.load(f)
 
 # ------------------------ plot for figure 6 cifar 10 ------------------------------------------------------------------
-id = 2
+id = 3
+m_id = 3
 # PATH_TO_INFO = os.path.join(os.getcwd(), 'model_weights/') + datasets[id] + '_sota/'
-PATH_TO_INFO = os.path.join(HARD_DRIVE_PATH, f'logs/{models[0]}/{datasets[id]}_init=0_incr=10/') 
+PATH_TO_INFO = os.path.join(HARD_DRIVE_PATH, f'checkpoints/{models[m_id]}/{datasets[id]}_init=0_incr=10/') 
 
 paths = []
 for g in gamma:
-    for kg in kd_gamma:
-        p = os.path.join(PATH_TO_INFO,f"gamma={str(g).replace('.','_')}_kd_gamma={str(kg).replace('.','_')}_seed=")
-        seed_list = []
-        for s in seed:
-            _p = p + f'{s}/{INFO_FILE_NAME}'
-            if os.path.exists(_p) :
-                seed_list.append(s)
-        if len(seed_list) > 0 : 
-            paths.append({'path':p, 'seeds':seed_list, 'g':g, 'kg':kg})
+    if mcls_flag : 
+        for mcls in mcls_gamma: 
+            p = os.path.join(PATH_TO_INFO,f"gamma={str(g).replace('.','_')}_mcls_gamma={str(mcls).replace('.','_')}_seed=")
+            seed_list = []
+            for s in seed:
+                _p = p + f'{s}/{INFO_FILE_NAME}'
+                if os.path.exists(_p) :
+                    seed_list.append(s)
+            if len(seed_list) > 0 : 
+                paths.append({'path':p, 'seeds':seed_list, 'g':mcls if mcls is not None else 0, 'kg':None, 'mcls': mcls})
 
-# print(paths)
+    else : 
+        for kg in kd_gamma:
+            p = os.path.join(PATH_TO_INFO,f"gamma={str(g).replace('.','_')}_kd_gamma={str(kg).replace('.','_')}_seed=")
+            seed_list = []
+            for s in seed:
+                _p = p + f'{s}/{INFO_FILE_NAME}'
+                if os.path.exists(_p) :
+                    seed_list.append(s)
+            if len(seed_list) > 0 : 
+                paths.append({'path':p, 'seeds':seed_list, 'g':g, 'kg':kg, 'mcls': None })
+
+print(paths)
 
 # LOAD INFO DATA
 for i, path in enumerate(paths): 
@@ -122,10 +138,6 @@ def plot_collapse(test=False):
     fig = plt.figure(figsize=(10, 8))
     test_sufix = '_test' if test else '' 
     test_prefix = 'test_' if test else '' 
-
-        'collapse_metric_test': [],
-        'WH_relation_metric_test': [],
-        'Wh_b_relation_metric_test': [],
 
     for j, path in enumerate(paths): 
         plt.clf()
@@ -238,24 +250,41 @@ def plot_residual(test=False):
     plt.close()
     
 
-def plot_train_test_acc():
-    fig = plt.figure(figsize=(10, 8))
+def plot_train_test_acc(print_std=False):
+    fig = plt.figure(figsize=(35, 22))
 
+    plt.clf()
     for j, path in enumerate(paths): 
-        plt.clf()
 
-        for i, info in enumerate(path['data']):
-            plt.plot(np.arange(1, 10.1), info['train_acc1'], color= colors[0], label=f"train, seed={path['seeds'][i]}", marker=markers[(2*i)%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
-            plt.plot(np.arange(1, 10.1), info['test_acc1'], color= colors[3], label=f"test, seed={path['seeds'][i]}", marker=markers[(2*i+1)%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+        av_train = np.array([path['data'][i]['train_acc1'] for i in range(len(path['data']))])
+        av_incr = np.mean(av_train, axis=0)
+        std_incr = np.std(av_train, axis=0)
 
-        plt.title('Train & Test accuracy on {}'.format(path['path'][33:-6].replace('/',' ').replace('_',' ')+ title_sufix))
+        av_test = np.array([path['data'][i]['test_acc1'] for i in range(len(path['data']))])
+        av_test_incr = np.mean(av_test, axis=0)
+        std_test_incr = np.std(av_test, axis=0)
+
+        if print_std : 
+            plt.errorbar(np.arange(1, 10.1), av_incr, yerr=std_incr, fmt='-' , color= colors[j%6], label=f"g:{path['g']}", capsize=10+j, marker=markers[j%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+            plt.errorbar(np.arange(1, 10.1), av_test_incr, yerr=std_test_incr, fmt='-' , color= colors[j%6], label=f"test g:{path['g']}", capsize=10+j, marker=markers[j%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+        else : 
+            plt.plot(np.arange(1, 10.1), av_incr, color= colors[j%6], label=f"train g:{path['g']}", marker=markers[j%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+            plt.plot(np.arange(1, 10.1), av_test_incr, color= colors[j%6], label=f"test g:{path['g']}", marker=markers[(j+1)%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+        # print(path)
+        # print(f"For g: {path['g']}, top-1 Last acc (train : {av_incr[-1]}, test : {av_test_incr[-1]})")
+        print("For g: %s, top-1 Last acc (test : %.2f)" % (path['g'], av_test_incr[-1]))
+        # print("For g: %s mcls: %s, top-1 Last acc (test : %.2f)" % (path['g'], path['mcls'], av_test_incr[-1]))
+    else : 
+
+        plt.title('Train & Test accuracy on {}'.format(PATH_TO_INFO.replace('/',' ').replace('_',' ')+ title_sufix), fontsize=30)
         plt.xlabel('Tasks', fontsize=40)
         plt.ylabel('Accuracy', fontsize=40)
         plt.xticks(np.arange(1, 10.1), fontsize=30)
+        plt.yticks(fontsize=30)
         plt.legend(fontsize=20)
         plt.grid(True)
 
-        fig.savefig(path['path'][:-6]+ f"/{prefix}train-test-acc.png", bbox_inches='tight')
+        fig.savefig(PATH_TO_INFO+ f"{prefix}train-test-acc.png", bbox_inches='tight')
         # print(">>> [INFO] [plot_train_acc()] saved on : " + path['path'][:-6] + "/NC3.png")
     plt.close()
 
@@ -344,71 +373,120 @@ def plot_sigmas():
 #        # print(">>> [INFO] [plot_test_acc()] saved on : " + PATHS_TO_INFO[i][:-8]+ "test-acc.png")
 #     plt.close()
 
-def plot_average_accuracies(): 
+
+def plot_average_accuracy_improvements(train=True, print_std=False): 
     fig = plt.figure(figsize=(20, 15))
+    base_test_acc = None
+    subfix = '_train' if train else '_test'
+    subfix += '_with_std' if print_std else ''
     cnt = 0 
+    base_acc= None
     for j, path in enumerate(paths): 
-        if path['kg'] != 0 : 
-            continue
-
-        average_test_acc = np.mean([path['data'][i]['test_acc1'] for i in range(len(path['data']))], axis=0)  
-        average_train_acc = np.mean([path['data'][i]['train_acc1'] for i in range(len(path['data']))], axis=0)  
-
-        plt.plot(np.arange(1, 10.1), average_train_acc, color= colors[cnt%6], label=f"train acc g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
-        plt.plot(np.arange(1, 10.1), average_test_acc, color= colors[cnt%6], label=f"test acc g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
-        cnt += 1
-
-    plt.title("Average Accuracies for different seeds on {}".format(models[0]))
-    plt.xlabel('Tasks', fontsize=40)
-    plt.ylabel('Accuracies', fontsize=40)
-    plt.xticks(np.arange(1, 10.1), fontsize=30)
-    plt.legend(fontsize=20)
-    plt.grid(True)
-
-    fig.savefig(PATH_TO_INFO+ f"{prefix}average_accuracies.png", bbox_inches='tight')
-    # print(">>> [INFO] [plot_test_acc()] saved on : " + PATHS_TO_INFO[i][:-8]+ "test-acc.png")
-    plt.close()
-
-def plot_average_accuracy_improvements(print_std=False): 
-    fig = plt.figure(figsize=(20, 15))
-    cnt = 0 
-    base_ave_test_acc, base_ave_train_acc = None, None
-    for j, path in enumerate(paths): 
-        if path['g'] == 0 and path['kg'] == 0: 
-            base_train_acc = np.array([path['data'][i]['train_acc1'] for i in range(len(path['data']))]) 
-            base_test_acc = np.array([path['data'][i]['test_acc1'] for i in range(len(path['data']))])
-    
-    if base_test_acc is None : 
+        if path['g'] == 0 and (path['kg'] == 0 or path['kg'] is None): 
+            if train : 
+                base_acc = np.array([path['data'][i]['train_acc1'] for i in range(len(path['data']))]) 
+            else : 
+                base_acc = np.array([path['data'][i]['test_acc1'] for i in range(len(path['data']))])
+    if base_acc is None : 
         return 
 
     for j, path in enumerate(paths):
-        if path['kg'] != 0 or (path['g'] == 0 and path['kg'] == 0):  
+        # if path['kg'] != 0 or (path['g'] == 0 and path['kg'] == 0):  
+        if path['kg'] != None or (path['g'] == 0 and path['kg'] == None):  
             continue
         
-        _dif_from_base_train = np.array([path['data'][i]['train_acc1'] for i in range(len(path['data']))]) - base_train_acc 
-        _dif_from_base_test = np.array([path['data'][i]['test_acc1'] for i in range(len(path['data']))]) - base_test_acc 
-
-        av_incr_train = np.mean(_dif_from_base_train, axis=0)
-        av_incr_test = np.mean(_dif_from_base_test, axis=0)
-        std_incr_train = np.std(_dif_from_base_train, axis=0)
-        std_incr_test = np.std(_dif_from_base_test, axis=0)
+        if train : 
+            _dif_from_base = np.array([path['data'][i]['train_acc1'] for i in range(len(path['data']))]) - base_acc 
+        else : 
+            _dif_from_base = np.array([path['data'][i]['test_acc1'] for i in range(len(path['data']))]) - base_acc 
+        av_incr = np.mean(_dif_from_base, axis=0)
+        std_incr = np.std(_dif_from_base, axis=0)
 
         if print_std : 
-            plt.errorbar(np.arange(1, 10.1), av_incr_train, yerr=std_incr_train, fmt='-' , color= colors[cnt%6], label=f"train g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
-            plt.errorbar(np.arange(1, 10.1), av_incr_test, yerr=std_incr_test, fmt='--' , color= colors[cnt%6], label=f"test g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+            plt.errorbar(np.arange(1, 10.1), av_incr, yerr=std_incr, fmt='-' , color= colors[cnt%6], label=f"g:{path['g']}", capsize=10+j, marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
         else : 
-            plt.plot(np.arange(1, 10.1), av_incr_train, color= colors[cnt%6], label=f"train acc g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
-            plt.plot(np.arange(1, 10.1), av_incr_test, color= colors[cnt%6], label=f"test acc g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+            plt.plot(np.arange(1, 10.1), av_incr, color= colors[cnt%6], label=f"g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
         cnt += 1
 
-    plt.title("{} average accuracy improvements for different g values".format(models[0]))
+
+    plt.title("{} average {} accuracy improvements for different g values".format(models[m_id], '_train' if train else '_test'), fontsize=20)
     plt.xlabel('Tasks', fontsize=40)
     plt.ylabel('Accuracy (%)', fontsize=40)
     plt.xticks(np.arange(1, 10.1), fontsize=30)
+    plt.yticks(fontsize=30)
     plt.legend(fontsize=20)
     plt.grid(True)
 
-    fig.savefig(PATH_TO_INFO+ f"{prefix}average_accuracies_improvements.png", bbox_inches='tight')
+    fig.savefig(PATH_TO_INFO+ f"{prefix}average{'_train' if train else '_test'}_accuracies_improvements{'_with_std' if print_std else ''}.png", bbox_inches='tight')
+    # print(">>> [INFO] [plot_test_acc()] saved on : " + PATHS_TO_INFO[i][:-8]+ "test-acc.png")
+    plt.close()
+
+def plot_nc_collapse_improvements(test=True, print_std=False): 
+    fig = plt.figure(figsize=(20, 15))
+    _t = '_test' if test else '' 
+    subfix = '_with_std' if print_std else ''
+    cnt = 0 
+    base_nc1 = None
+    for i, path in enumerate(paths): 
+        if path['g'] == 0 and (path['kg'] == 0 or path['kg'] == None): 
+            base_nc1 = np.array([path['data'][i]['collapse_metric'+_t] for i in range(len(path['data']))]) 
+    
+    if base_nc1 is None : 
+        return 
+
+    for i, path in enumerate(paths):
+        if path['kg'] != None or (path['g'] == 0 and path['kg'] == None):  
+            continue
+        
+        _dif_from_base = np.array([path['data'][i]['collapse_metric'+_t] for i in range(len(path['data']))]) - base_nc1
+
+        nc1_av_incr = np.mean(_dif_from_base , axis=0)
+        nc1_std_incr = np.std(_dif_from_base , axis=0)
+
+        if print_std : 
+            plt.errorbar(np.arange(1, 10.1), nc1_av_incr, yerr=nc1_std_incr, fmt='-' , color= colors[cnt%6], label=f"nc1 g:{path['g']}", capsize=10, marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+        else : 
+            plt.plot(np.arange(1, 10.1), nc1_av_incr, color= colors[cnt%6], label=f"nc1 g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+        cnt += 1
+
+    plt.title("{} average NC1 {} improvements from base model (g=0) for different g values".format(models[m_id], _t[1:]))
+    plt.xlabel('Tasks', fontsize=40)
+    plt.ylabel(r'$\mathcal{NC}_1$ Imrpovements', fontsize=40)
+    plt.xticks(np.arange(1, 10.1), fontsize=30)
+    plt.yticks(fontsize=30)
+    plt.legend(fontsize=20)
+    plt.grid(True)
+    fig.savefig(PATH_TO_INFO+ f"{prefix}NC1{_t}_improvements{subfix}.png", bbox_inches='tight')
+    # print(">>> [INFO] [plot_test_acc()] saved on : " + PATHS_TO_INFO[i][:-8]+ "test-acc.png")
+    plt.close()
+
+def plot_all_collapse_metrics(test=True, print_std=False):
+    fig = plt.figure(figsize=(20, 15))
+    cnt = 0 
+    _t = '_test' if test else '' 
+    subfix = '_with_std' if print_std else ''
+
+    for i, path in enumerate(paths):
+        if path['kg'] is not None :  
+            continue
+
+        mean = np.mean([path['data'][i]['collapse_metric'+_t] for i in range(len(path['data']))], axis=0)
+        std = np.std([path['data'][i]['collapse_metric'+_t] for i in range(len(path['data']))], axis=0)
+
+        if print_std : 
+            plt.errorbar(np.arange(1, 10.1), mean, yerr=std, fmt='-' , color= colors[cnt%6], label=f"nc1 g:{path['g']}", marker=markers[cnt%6], capsize=10, ms=16, markevery=1, linewidth=5, alpha=0.7)
+        else : 
+            plt.plot(np.arange(1, 10.1), mean, color= colors[cnt%6], label=f"nc1 g:{path['g']}", marker=markers[cnt%6], ms=16, markevery=1, linewidth=5, alpha=0.7)
+        cnt += 1
+
+    plt.title("{} average (dif seeds) NC1 {} metric for all different g values".format(models[m_id], _t[1:]), fontsize=20)
+    plt.xlabel('Tasks', fontsize=40)
+    plt.ylabel(r'$\mathcal{NC}_1$', fontsize=40)
+    plt.xticks(np.arange(1, 10.1), fontsize=30)
+    plt.yticks(fontsize=30)
+    plt.legend(fontsize=20)
+    plt.grid(True)
+    fig.savefig(PATH_TO_INFO+ f"{prefix}NC1{_t}_for_all_models{subfix}.png", bbox_inches='tight')
     # print(">>> [INFO] [plot_test_acc()] saved on : " + PATHS_TO_INFO[i][:-8]+ "test-acc.png")
     plt.close()
 
@@ -416,22 +494,27 @@ def plot_average_accuracy_improvements(print_std=False):
 
 def main():
 
-    if check_average_accuracies : 
-        plot_average_accuracy_improvements()
-        # plot_average_accuracies()
-        exit()
+    # plot_average_accuracies()
 
-    plot_collapse()
-    plot_ETF()
-    plot_WH_relation()
-    plot_residual()
+    plot_average_accuracy_improvements(train=True)
+    plot_average_accuracy_improvements(train=False)
+    plot_average_accuracy_improvements(train=True, print_std=True)
+    plot_average_accuracy_improvements(train=False, print_std=True)
+    plot_nc_collapse_improvements()
+    plot_nc_collapse_improvements(test=False)
+    plot_all_collapse_metrics(test=True)
+    plot_all_collapse_metrics(test=False)
+
+    # plot_collapse()
+    # plot_ETF()
+    # plot_WH_relation()
+    # plot_residual()
 
     plot_train_test_acc()
     # plot_train_acc()
     # plot_test_acc()
 
-    if not ONLY_FOR_NEW_TASKS: 
-        plot_sigmas()
+    # plot_sigmas()  # Used to see the behaviour of s_w, s_b in nc1 metric
     
 
 if __name__ == "__main__":
