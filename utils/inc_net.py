@@ -1084,7 +1084,8 @@ class TagFexNet(nn.Module):
         self.task_sizes = []
         self.args = args
 
-        self._device = args["device"][0]
+        self._device = torch.device('cuda:{}'.format(args["device"][0])) if type(args['device'][0]) == str else args['device'][0]
+        # self._device = args["device"][0]
         self.ta_net = get_convnet(args).to(self._device)
 
         if hasattr(self.ta_net, 'fc'):
@@ -1260,7 +1261,7 @@ class TSAttention(nn.Module):
         self.norm_ts = nn.LayerNorm(embed_dim, device=device)
         self.norm_ta = nn.LayerNorm(embed_dim, device=device)
 
-        self.weight_q = nn.Parameter(torch.empty((embed_dim, embed_dim), device=device))
+        self.weight_q    = nn.Parameter(torch.empty((embed_dim, embed_dim), device=device))
         self.weight_k_ts = nn.Parameter(torch.empty((embed_dim, embed_dim), device=device))
         self.weight_k_ta = nn.Parameter(torch.empty((embed_dim, embed_dim), device=device))
         self.weight_v_ts = nn.Parameter(torch.empty((embed_dim, embed_dim), device=device))
@@ -1290,7 +1291,19 @@ class TSAttention(nn.Module):
         v_ts = (ts_feats @ self.weight_v_ts).reshape(bs, N, self.num_heads, C // self.num_heads).transpose(1, 2)
         v_ta = (ta_feats @ self.weight_v_ta).reshape(bs, N, self.num_heads, C // self.num_heads).transpose(1, 2)
 
-        feat = nn.functional.scaled_dot_product_attention(q, torch.cat((k_ta, k_ts), dim=2), torch.cat((v_ta, v_ts), dim=2)) # (bs, H, N, Ch) # use default scale
+
+        # THIS NEEDS PYTORCH >= 2.0 (MINIMUM DRIVER VERSION > 470, FOR CUDA 11.7/11.8)
+        # feat = nn.functional.scaled_dot_product_attention(q, torch.cat((k_ta, k_ts), dim=2), torch.cat((v_ta, v_ts), dim=2)) # (bs, H, N, Ch) # use default scale
+
+        # EQUIVALENT CODE FOR nn.functional.scaled_dot_product_attention
+        k = torch.cat((k_ta, k_ts), dim=2)
+        v = torch.cat((v_ta, v_ts), dim=2)
+
+        # (bs, H, N, Ch)
+        attn_scores = torch.matmul(q, k.transpose(-2, -1)) / (C // self.num_heads) ** 0.5
+        attn_probs = attn_scores.softmax(dim=-1)
+        feat = torch.matmul(attn_probs, v)
+
 
         feat = feat.transpose(1, 2).flatten(2)
 
