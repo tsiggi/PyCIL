@@ -206,6 +206,37 @@ class DataManager(object):
         self._test_data, self._test_targets = idata.test_data, idata.test_targets
         self.use_path = idata.use_path
 
+        if dataset_name in ['imagenet100','imagenet1000']:
+            self._train_targets -= 1
+
+            keep_only_100_classes_mask = self._train_targets < 100
+            self._train_targets = self._train_targets[keep_only_100_classes_mask]
+            self._train_data = self._train_data[keep_only_100_classes_mask]
+
+            keep_only_100_classes_mask = self._test_targets < 100
+            self._test_targets = self._test_targets[keep_only_100_classes_mask]
+            self._test_data = self._test_data[keep_only_100_classes_mask]
+            
+            # unique, counts = np.unique(self._train_targets, return_counts=True)
+            # counts = dict(zip(unique, counts))
+            # self._train_counts = [counts.get(i,0) for i in range(max(unique)+1)]
+            # print(self._train_counts)
+
+            # unique, counts = np.unique(self._test_targets, return_counts=True)
+            # counts = dict(zip(unique, counts))
+            # self._test_counts = [counts.get(i,0) for i in range(max(unique)+1)]
+            # print(self._test_counts)
+
+        # print(np.unique(self._train_targets))
+        # print(np.unique(self._test_targets))
+        # for i in range(100): 
+        #     mask = self._test_targets == i 
+        #     print(len(self._test_targets[mask]))
+        # exit()
+
+        # print(self._train_data.shape, self._train_targets[:10])
+        # print(self._test_data.shape, self._test_targets[:10])
+
         # Transforms
         self._train_trsf = idata.train_trsf
         self._test_trsf = idata.test_trsf
@@ -220,12 +251,43 @@ class DataManager(object):
             order = idata.class_order
         self._class_order = order
         logging.info(self._class_order)
+        # print("Class order: ", self._class_order)
 
         # Map indices
         self._train_targets = _map_new_class_index(
             self._train_targets, self._class_order
         )
         self._test_targets = _map_new_class_index(self._test_targets, self._class_order)
+        
+        if dataset_name in ['imagenet100','imagenet1000']:
+            unique, counts = np.unique(self._train_targets, return_counts=True)
+            counts = dict(zip(unique, counts))
+            self._train_counts = [counts.get(i,0) for i in range(max(unique)+1)]
+            # print(self._train_counts)
+            unique, counts = np.unique(self._test_targets, return_counts=True)
+            counts = dict(zip(unique, counts))
+            self._test_counts = [counts.get(i,0) for i in range(max(unique)+1)]
+            # print(self._test_counts)
+
+        # print(self._train_targets[:10])
+        # print(self._test_targets[:10])
+        # keep_only_100_classes_mask = self._train_targets < 100
+        # self._train_targets = self._train_targets[keep_only_100_classes_mask]
+        # self._train_data = self._train_data[keep_only_100_classes_mask]
+
+        # keep_only_100_classes_mask = self._test_targets < 100
+        # self._test_targets = self._test_targets[keep_only_100_classes_mask]
+        # self._test_data = self._test_data[keep_only_100_classes_mask]
+
+        # print(np.min(self._train_targets),np.max(self._train_targets))
+        # print(np.min(self._test_targets),np.max(self._test_targets))
+        # print(self._train_data.shape, self._train_targets[:10])
+        # print(self._test_data.shape, self._test_targets[:10])
+
+        # print(np.unique(self._train_targets))
+        # print(np.unique(self._test_targets))
+
+   
 
     def _select(self, x, y, low_range, high_range):
         idxes = np.where(np.logical_and(y >= low_range, y < high_range))[0]
