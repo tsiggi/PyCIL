@@ -27,5 +27,5 @@
     "aug":2,
     "gamma": [0.1],
     "mcls_gamma": null,
-    "load_from_task": 0
+    "load_from_task": null 
 }

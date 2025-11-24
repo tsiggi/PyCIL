@@ -48,7 +48,7 @@ class TagFex(BaseLearner):
         self.last_projector = self._network.get_freezed_copy_projector()
         logging.info("Exemplar size: {}".format(self.exemplar_size))
 
-    def incremental_train(self, data_manager):
+    def incremental_train(self, data_manager, writer=None):
         self._cur_task += 1
         self._total_classes = self._known_classes + data_manager.get_task_size(
             self._cur_task
@@ -86,7 +86,7 @@ class TagFex(BaseLearner):
 
         if len(self._multiple_gpus) > 1:
             self._network = nn.DataParallel(self._network, self._multiple_gpus)
-        self._train(self.train_loader, self.test_loader)
+        self._train(self.train_loader, self.test_loader, writer)
         self.build_rehearsal_memory(data_manager, self.samples_per_class)
         if len(self._multiple_gpus) > 1:
             self._network = self._network.module
@@ -102,7 +102,7 @@ class TagFex(BaseLearner):
             for i in range(self._cur_task):
                 self._network_module_ptr.convnets[i].eval()
 
-    def _train(self, train_loader, test_loader):
+    def _train(self, train_loader, test_loader, writer=None):
         self._network.to(self._device)
         torch.backends.cudnn.benchmark = True
         if self._cur_task == 0:
@@ -115,7 +115,7 @@ class TagFex(BaseLearner):
             scheduler = optim.lr_scheduler.MultiStepLR(
                 optimizer=optimizer, milestones=init_milestones, gamma=init_lr_decay
             )
-            self._init_train(train_loader, test_loader, optimizer, scheduler)
+            self._init_train(train_loader, test_loader, optimizer, scheduler, writer)
         else:
             optimizer = optim.SGD(
                 filter(lambda p: p.requires_grad, self._network.parameters()),
@@ -126,7 +126,7 @@ class TagFex(BaseLearner):
             scheduler = optim.lr_scheduler.MultiStepLR(
                 optimizer=optimizer, milestones=milestones, gamma=lrate_decay
             )
-            self._update_representation(train_loader, test_loader, optimizer, scheduler)
+            self._update_representation(train_loader, test_loader, optimizer, scheduler, writer)
             if len(self._multiple_gpus) > 1:
                 self._network.module.weight_align(
                     self._total_classes - self._known_classes
@@ -147,7 +147,7 @@ class TagFex(BaseLearner):
 
         return np.around(tensor2numpy(correct) * 100 / total, decimals=2)
 
-    def _init_train(self, train_loader, test_loader, optimizer, scheduler):
+    def _init_train(self, train_loader, test_loader, optimizer, scheduler, writer=None):
         
         prog_bar = tqdm(range(init_epoch))
        
@@ -156,8 +156,11 @@ class TagFex(BaseLearner):
             self.train()
             losses = 0.0
             correct, total = 0, 0
+   
             for i, (_, inputs1, inputs2, targets) in enumerate(train_loader):
                 inputs1, inputs2, targets = inputs1.to(self._device), inputs2.to(self._device), targets.to(self._device)
+            # for i, (_, inputs, targets) in enumerate(train_loader):
+                # inputs, targets = inputs.to(self._device), targets.to(self._device)   
 
                 inputs = torch.cat([inputs1, inputs2], dim=0)
                 targets = torch.cat([targets, targets], dim=0)
@@ -166,24 +169,36 @@ class TagFex(BaseLearner):
                 logits = out["logits"]
                 embedding = out["embedding"]
 
-                ce_loss = F.cross_entropy(logits, targets) + self.gamma * occe(logits, targets)
-                # ce_loss = F.cross_entropy(logits, targets) 
-                infonce_loss = infoNCE_loss(embedding, self.args['infonce_temp'])
-                loss = ce_loss + infonce_loss * self.args['contrast_factor']
+                ce_loss = F.cross_entropy(logits, targets) 
+                occe_loss = self.gamma * occe(logits, targets)
+                # infonce_loss = infoNCE_loss(embedding, self.args['infonce_temp'])
+                infonce_loss = torch.tensor(0., device=self._device)
+                loss = ce_loss + occe_loss + infonce_loss * self.args['contrast_factor']
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
                 losses += loss.item()
+                ce_loss += ce_loss.item()
+                occe_loss += occe_loss.item()
+                infonce_loss += infonce_loss.item()
 
                 _, preds = torch.max(logits, dim=1)
                 correct += preds.eq(targets.expand_as(preds)).cpu().sum()
                 total += len(targets)
 
+            _imgsum = len(train_loader)
+            writer.add_scalar(f"task_0/train/loss", losses /_imgsum, epoch)
+            writer.add_scalar(f"task_0/train/ce_loss", ce_loss / _imgsum , epoch)
+            writer.add_scalar(f"task_0/train/occe_loss", occe_loss / _imgsum, epoch)
+            writer.add_scalar(f"task_0/train/infonce_loss", infonce_loss /_imgsum, epoch)
+
             scheduler.step()
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
+            writer.add_scalar(f"task_0/train/acc", train_acc, epoch)
 
             if epoch % 5 == 0:
                 test_acc = self._compute_accuracy(self._network, test_loader)
+                writer.add_scalar(f"task_0/test/acc", test_acc, epoch)
                 info = "Task {}, Epoch {}/{} => Loss {:.3f}, Train_accy {:.2f}, Test_accy {:.2f}".format(
                     self._cur_task,
                     epoch + 1,
@@ -204,17 +219,27 @@ class TagFex(BaseLearner):
 
         logging.info(info)
 
-    def _update_representation(self, train_loader, test_loader, optimizer, scheduler):
+    def _update_representation(self, train_loader, test_loader, optimizer, scheduler, writer=None):
         prog_bar = tqdm(range(epochs))
+        auto_kd_factor = self._known_classes / self._total_classes
+        T = self.args['kd_temp']
+
         for _, epoch in enumerate(prog_bar):
             self.train()
             losses = 0.0
-            losses_clf = 0.0
-            losses_aux = 0.0
             correct, total = 0, 0
+            clf_losses = 0.0
+            occe_losses = 0.0
+            aux_losses = 0.0
+            trans_losses = 0.0
+            mcls_losses = 0.0
+            infonce_losses = 0.0
+            kd_losses = 0.0
+
+            # for i, (_, inputs, targets) in enumerate(train_loader):
+                # inputs, targets = inputs.to(self._device), targets.to(self._device)   
             for i, (_, inputs1, inputs2, targets) in enumerate(train_loader):
                 inputs1, inputs2, targets = inputs1.to(self._device), inputs2.to(self._device), targets.to(self._device)
-
                 inputs = torch.cat([inputs1, inputs2], dim=0)
                 targets = torch.cat([targets, targets], dim=0)
                 
@@ -222,8 +247,9 @@ class TagFex(BaseLearner):
                 logits, aux_logits = outputs["logits"], outputs["aux_logits"]
                 embedding = outputs['embedding']
 
-                infonce_loss = infoNCE_loss(embedding, self.args['infonce_temp'])
-                loss_clf = F.cross_entropy(logits, targets) + self.gamma * occe(logits, targets)
+                # infonce_loss = infoNCE_loss(embedding, self.args['infonce_temp'])
+                infonce_loss = torch.tensor(0., device=self._device)
+                loss_clf = F.cross_entropy(logits, targets) 
                 aux_targets = targets.clone()
                 aux_targets = torch.where(
                     aux_targets - self._known_classes + 1 > 0,
@@ -231,23 +257,26 @@ class TagFex(BaseLearner):
                     0,
                 )
                 loss_aux = F.cross_entropy(aux_logits, aux_targets)
-                predicted_feature = outputs['predicted_feature']
-                old_ta_feature = self.last_ta_net(inputs.contiguous())['features']
-                kd_loss = infoNCE_distill_loss(self.last_projector(predicted_feature), self.last_projector(old_ta_feature), self.args['infonce_kd_temp'])
-                trans_logits = outputs["trans_logits"]
-                cur_task_mask = (targets >= self._known_classes)
-                trans_cls_loss = F.cross_entropy(trans_logits[cur_task_mask], targets[cur_task_mask] - self._known_classes)
+                # predicted_feature = outputs['predicted_feature']
+                # old_ta_feature = self.last_ta_net(inputs.contiguous())['features']
+                # kd_loss = infoNCE_distill_loss(self.last_projector(predicted_feature), self.last_projector(old_ta_feature), self.args['infonce_kd_temp'])
+                kd_loss = torch.tensor(0., device=self._device)
+                # trans_logits = outputs["trans_logits"]
+                # cur_task_mask = (targets >= self._known_classes)
+                # trans_cls_loss = F.cross_entropy(trans_logits[cur_task_mask], targets[cur_task_mask] - self._known_classes)
+                trans_cls_loss = torch.tensor(0., device=self._device)
 
-                if trans_cls_loss < loss_clf:
-                    T = self.args['kd_temp']
-                    transfer_loss = F.kl_div((logits[cur_task_mask][:, self._known_classes:] / T).log_softmax(dim=1), (trans_logits.detach()[cur_task_mask] / T).softmax(dim=1), reduction='batchmean')
-                else:
-                    transfer_loss = torch.tensor(0., device=self._device)
+                # if trans_cls_loss < loss_clf:
+                    # transfer_loss = F.kl_div((logits[cur_task_mask][:, self._known_classes:] / T).log_softmax(dim=1), (trans_logits.detach()[cur_task_mask] / T).softmax(dim=1), reduction='batchmean')
+                # else:
+                    # transfer_loss = torch.tensor(0., device=self._device)
+                transfer_loss = torch.tensor(0., device=self._device)
                 
+                occe_loss = self.gamma * occe(logits, targets)
                 # trans_cls_loss += self.mcls_gamma * occe(trans_logits[cur_task_mask], targets[cur_task_mask] - self._known_classes) + self.mcls_gamma * occe(trans_logits[cur_task_mask], targets[cur_task_mask] - self._known_classes)
 
-                auto_kd_factor = self._known_classes / self._total_classes
                 loss = loss_clf + \
+                occe_loss + \
                 self.args['aux_factor'] * loss_aux + \
                 self.args['contrast_factor'] * (infonce_loss * (1 - auto_kd_factor) + self.args['contrast_kd_factor'] * kd_loss * auto_kd_factor) + \
                 self.args['trans_cls_factor'] * trans_cls_loss + \
@@ -257,23 +286,41 @@ class TagFex(BaseLearner):
                 loss.backward()
                 optimizer.step()
                 losses += loss.item()
-                losses_aux += loss_aux.item()
-                losses_clf += loss_clf.item()
+                clf_losses += loss_clf.item()
+                occe_losses += occe_loss.item()
+                aux_losses += loss_aux.item()
+                trans_losses += transfer_loss.item() 
+                mcls_losses += trans_cls_loss.item()
+                infonce_losses += infonce_loss.item()
+                kd_losses += kd_loss.item()
+                
                 _, preds = torch.max(logits, dim=1)
                 correct += preds.eq(targets.expand_as(preds)).cpu().sum()
                 total += len(targets)
 
+            _imgsum = len(train_loader)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/loss", losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ts_ce_loss", clf_losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ts_occe_loss", occe_losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ts_aux_loss", aux_losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ts_trans_loss", trans_losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ts_mcls_loss", mcls_losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ta_infonce_loss", infonce_losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ta_kd_loss", kd_losses /_imgsum, epoch)
+
             scheduler.step()
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/acc", train_acc, epoch)
             if epoch % 5 == 0:
                 test_acc = self._compute_accuracy(self._network, test_loader)
+                writer.add_scalar(f"task_{self._cur_task:02d}/test/acc", test_acc, epoch)
                 info = "Task {}, Epoch {}/{} => Loss {:.3f}, Loss_clf {:.3f}, Loss_aux {:.3f}, Train_accy {:.2f}, Test_accy {:.2f}".format(
                     self._cur_task,
                     epoch + 1,
                     epochs,
                     losses / len(train_loader),
-                    losses_clf / len(train_loader),
-                    losses_aux / len(train_loader),
+                    clf_losses / len(train_loader),
+                    aux_losses / len(train_loader),
                     train_acc,
                     test_acc,
                 )
@@ -283,8 +330,8 @@ class TagFex(BaseLearner):
                     epoch + 1,
                     epochs,
                     losses / len(train_loader),
-                    losses_clf / len(train_loader),
-                    losses_aux / len(train_loader),
+                    clf_losses / len(train_loader),
+                    aux_losses / len(train_loader),
                     train_acc,
                 )
             prog_bar.set_description(info)
