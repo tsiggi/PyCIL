@@ -2,5 +2,7 @@ data/
 __pycache__/
 .vscode/
 venv/
+cl_env/
 logs/
 AGENTS.md
+runs/
