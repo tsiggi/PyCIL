@@ -44,7 +44,7 @@ class DER(BaseLearner):
         self._known_classes = self._total_classes
         logging.info("Exemplar size: {}".format(self.exemplar_size))
 
-    def incremental_train(self, data_manager):
+    def incremental_train(self, data_manager, writer=None):
         self._cur_task += 1
         self._total_classes = self._known_classes + data_manager.get_task_size(
             self._cur_task
@@ -82,7 +82,7 @@ class DER(BaseLearner):
 
         if len(self._multiple_gpus) > 1:
             self._network = nn.DataParallel(self._network, self._multiple_gpus)
-        self._train(self.train_loader, self.test_loader)
+        self._train(self.train_loader, self.test_loader, writer)
         self.build_rehearsal_memory(data_manager, self.samples_per_class)
         if len(self._multiple_gpus) > 1:
             self._network = self._network.module
@@ -98,7 +98,7 @@ class DER(BaseLearner):
             for i in range(self._cur_task):
                 self._network_module_ptr.convnets[i].eval()
 
-    def _train(self, train_loader, test_loader):
+    def _train(self, train_loader, test_loader, writer=None):
         self._network.to(self._device)
         if self._cur_task == 0:
             optimizer = optim.SGD(
@@ -110,7 +110,7 @@ class DER(BaseLearner):
             scheduler = optim.lr_scheduler.MultiStepLR(
                 optimizer=optimizer, milestones=init_milestones, gamma=init_lr_decay
             )
-            self._init_train(train_loader, test_loader, optimizer, scheduler)
+            self._init_train(train_loader, test_loader, optimizer, scheduler, writer)
         else:
             optimizer = optim.SGD(
                 filter(lambda p: p.requires_grad, self._network.parameters()),
@@ -121,7 +121,7 @@ class DER(BaseLearner):
             scheduler = optim.lr_scheduler.MultiStepLR(
                 optimizer=optimizer, milestones=milestones, gamma=lrate_decay
             )
-            self._update_representation(train_loader, test_loader, optimizer, scheduler)
+            self._update_representation(train_loader, test_loader, optimizer, scheduler, writer)
             if len(self._multiple_gpus) > 1:
                 self._network.module.weight_align(
                     self._total_classes - self._known_classes
@@ -129,31 +129,42 @@ class DER(BaseLearner):
             else:
                 self._network.weight_align(self._total_classes - self._known_classes)
 
-    def _init_train(self, train_loader, test_loader, optimizer, scheduler):
+    def _init_train(self, train_loader, test_loader, optimizer, scheduler, writer=None):
         prog_bar = tqdm(range(init_epoch))
         for _, epoch in enumerate(prog_bar):
             self.train()
             losses = 0.0
+            ce_losses, occe_losses = 0.0 , 0.0
             correct, total = 0, 0
             for i, (_, inputs, targets) in enumerate(train_loader):
                 inputs, targets = inputs.to(self._device), targets.to(self._device)
                 logits = self._network(inputs)["logits"]
 
-                loss = F.cross_entropy(logits, targets)  + self.gamma * occe(logits, targets)
+                loss_ce = F.cross_entropy(logits, targets)  
+                loss_occe = self.gamma * occe(logits, targets)
+                loss = loss_ce + loss_occe
                 optimizer.zero_grad()
                 loss.backward()
                 optimizer.step()
                 losses += loss.item()
+                ce_losses += loss_ce.item()
+                occe_losses += loss_occe.item()
 
                 _, preds = torch.max(logits, dim=1)
                 correct += preds.eq(targets.expand_as(preds)).cpu().sum()
                 total += len(targets)
 
+            _imgsum = len(train_loader)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/loss", losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ce", ce_losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/occe", occe_losses/_imgsum, epoch)
             scheduler.step()
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
+            writer.add_scalar(f"task_{self._cur_task:02d}/acc/train", train_acc, epoch)
 
             if epoch % 5 == 0:
                 test_acc = self._compute_accuracy(self._network, test_loader)
+                writer.add_scalar(f"task_{self._cur_task:02d}/acc/test", test_acc, epoch)
                 info = "Task {}, Epoch {}/{} => Loss {:.3f}, Train_accy {:.2f}, Test_accy {:.2f}".format(
                     self._cur_task,
                     epoch + 1,
@@ -174,19 +185,21 @@ class DER(BaseLearner):
 
         logging.info(info)
 
-    def _update_representation(self, train_loader, test_loader, optimizer, scheduler):
+    def _update_representation(self, train_loader, test_loader, optimizer, scheduler, writer=None):
         prog_bar = tqdm(range(epochs))
         for _, epoch in enumerate(prog_bar):
             self.train()
             losses = 0.0
             losses_clf = 0.0
             losses_aux = 0.0
+            losses_occe = 0.0
             correct, total = 0, 0
             for i, (_, inputs, targets) in enumerate(train_loader):
                 inputs, targets = inputs.to(self._device), targets.to(self._device)
                 outputs = self._network(inputs)
                 logits, aux_logits = outputs["logits"], outputs["aux_logits"]
-                loss_clf = F.cross_entropy(logits, targets) + self.gamma * occe(logits, targets)
+                loss_clf = F.cross_entropy(logits, targets)
+                loss_occe = self.gamma * occe(logits, targets)
                 aux_targets = targets.clone()
                 aux_targets = torch.where(
                     aux_targets - self._known_classes + 1 > 0,
@@ -194,7 +207,7 @@ class DER(BaseLearner):
                     0,
                 )
                 loss_aux = F.cross_entropy(aux_logits, aux_targets)
-                loss = loss_clf + loss_aux
+                loss = loss_clf + loss_occe + loss_aux
 
                 optimizer.zero_grad()
                 loss.backward()
@@ -202,15 +215,24 @@ class DER(BaseLearner):
                 losses += loss.item()
                 losses_aux += loss_aux.item()
                 losses_clf += loss_clf.item()
+                losses_occe += loss_occe.item()
 
                 _, preds = torch.max(logits, dim=1)
                 correct += preds.eq(targets.expand_as(preds)).cpu().sum()
                 total += len(targets)
 
+            _imgsum = len(train_loader)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/loss", losses /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/ce", losses_clf /_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/occe", losses_occe/_imgsum, epoch)
+            writer.add_scalar(f"task_{self._cur_task:02d}/train/aux", losses_aux /_imgsum, epoch)
+
             scheduler.step()
             train_acc = np.around(tensor2numpy(correct) * 100 / total, decimals=2)
+            writer.add_scalar(f"task_{self._cur_task:02d}/acc/train", train_acc, epoch)
             if epoch % 5 == 0:
                 test_acc = self._compute_accuracy(self._network, test_loader)
+                writer.add_scalar(f"task_{self._cur_task:02d}/acc/test", test_acc, epoch)
                 info = "Task {}, Epoch {}/{} => Loss {:.3f}, Loss_clf {:.3f}, Loss_aux {:.3f}, Train_accy {:.2f}, Test_accy {:.2f}".format(
                     self._cur_task,
                     epoch + 1,

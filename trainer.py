@@ -7,6 +7,8 @@ from utils.data_manager import DataManager
 from utils.toolkit import count_parameters
 import os
 import numpy as np
+import time
+from torch.utils.tensorboard import SummaryWriter
 
 HARD_DRIVE_PATH = '/media/external/ctsiggiropoulos/' 
 T = ''
@@ -82,6 +84,11 @@ def _train(args):
     cnn_curve2 = {"top1": [], "top5": []}
     cnn_matrix, nme_matrix = [], []
 
+    f = f"runs/{args['model_name'] + T}/gamma_{str(args['gamma']).replace('.', '_')}seed=_{args['seed']}_{time.strftime('%Y%m%d_%H%M%S')}"
+    if not os.path.exists(f):
+        os.makedirs(f)
+    writer = SummaryWriter(f)
+
     for task in range(data_manager.nb_tasks):
         if args.get("load_from_task", None) is not None : 
             model._total_classes = task*args['increment'] + args['init_cls']
@@ -115,7 +122,7 @@ def _train(args):
         logging.info(
             "Trainable params: {}".format(count_parameters(model._network, True))
         )
-        model.incremental_train(data_manager)
+        model.incremental_train(data_manager, writer)
         cnn_accy, nme_accy = model.eval_task()
         model.after_task()
 
